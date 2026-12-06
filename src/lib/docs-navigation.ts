@@ -25,6 +25,7 @@ export const docsNavigation: DocsNavGroup[] = [
   { title: "功能扩展", icon: Boxes, prefixes: ["/docs/plugins", "/docs/utilities", "/docs/tools"], items: [
     { href: "/docs/plugins", label: "官方插件" }, { href: "/docs/plugins/user-auth", label: "用户与权限" },
     { href: "/docs/utilities/database", label: "数据库" }, { href: "/docs/plugins/ai", label: "AI 对话" },
+    { href: "/docs/plugins/angel-petals-harness", label: "Harness 接入" },
     { href: "/docs/plugins/bilibili", label: "Bilibili" }, { href: "/docs/utilities", label: "服务组件" },
   ]},
   { title: "参考", icon: BookOpen, prefixes: ["/docs/tutorials", "/docs/reference"], items: [

@@ -158,3 +158,5 @@ MCP 地址为 `/ai/mcp`，使用同一套 Bearer 凭据。支持协议版本 `20
 不同 MCP 会话可以使用相同的 JSON-RPC 请求 ID，取消操作不会跨会话。会话绑定客户端身份，闲置 30 分钟过期，最多同时保留 128 个会话；过期或关闭后需重新初始化。
 
 POST 使用 JSON 响应；不提供 MCP GET 事件流，GET 返回 405。执行事件通过前述 HTTP SSE 入口订阅，使用它时还需启用 HTTP 接入。插件停用会取消其管理的待执行任务并清理 MCP 会话。
+
+Angel Petals 的外部管理部署与客户端实现步骤见 [Harness 接入](/docs/plugins/angel-petals-harness)。
