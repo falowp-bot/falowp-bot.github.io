@@ -1,11 +1,13 @@
 ---
 title: AI 对话与工具
-description: 介绍 AI 对话、上下文窗口和工具注册。
+description: 介绍 API Key 对话、人设、用户隔离、HTTP API 与 MCP 接入。
 ---
 
 # AI 对话与工具
 
-<Lead>`falowp-bot-plugin-ai` 提供被 AT 后的对话、上下文记录和工具调用。</Lead>
+<Lead>`falowp-bot-plugin-ai` 提供被 AT 后的对话、上下文记录、系统能力调用，以及外置 harness 的 HTTP 和 MCP 接入。</Lead>
+
+本文对应正在测试的 v3.0.0 实现。System 提供能力注册、权限、执行管理和事件基础；模型调用与对外 AI 接口由本插件提供。
 
 ## 添加依赖
 
@@ -29,29 +31,130 @@ bot:
       model: "YOUR_MODEL"
       systemPrompt: "你是名为小花落的机器人助手。"
       temperature: "0.7"
-      maxIterations: "10"
-      contextMaxTurns: "10"
-      contextMaxMessageChars: "800"
+      maxIterations: 10
+      timeoutMillis: 120000
+      contextMaxTurns: 10
+      contextMaxMessageChars: 800
 ```
 
-`baseUrl` 默认 OpenAI 地址；`maxIterations` 默认 10；上下文默认 10 轮、每条截断到 800 字符。插件在机器人被 AT 时以 `Int.MAX_VALUE` 顺序兜底匹配，并通过队列串行处理该能力的请求。
+`baseUrl` 默认 OpenAI 地址；`maxIterations` 默认 10；上下文默认 10 轮、每条截断到 800 字符。插件在机器人被 AT 时以 `Int.MAX_VALUE` 顺序兜底匹配，通过队列接收请求，并对同一会话的处理加锁。
 
-## 注册 AI 工具
+模型服务须兼容 Chat Completions；支持自定义模型名称。`baseUrl` 可填写服务根地址、以 `/v1` 结尾的地址或完整的 `/chat/completions` 地址。`timeoutMillis` 默认 120000，限制一次对话的模型与工具循环总时长。
 
-```kotlin
-@PluginUtils
-object WeatherAiTool {
-    init {
-        AiToolUtils.registerSimpleTool(
-            name = "weather",
-            description = "查询城市天气",
-        ) { args -> queryWeather(args.input) }
-    }
+## 使用 TXT 提示词预设
+
+较长的人设可以保存为 UTF-8 编码的资源文件：
+
+```text
+src/main/resources/plugins/ai/system-prompt.txt
+```
+
+文件存在时优先使用其内容；不存在时继续读取原有的 `systemPrompt` 配置。
+
+## 用户与会话隔离
+
+会话由适配器运行标识、机器人账号、来源类型、来源 ID 和用户 ID 共同确定，不使用昵称作为唯一标识。同名用户不会共用历史，改昵称也不会创建另一份历史；不同群、不同机器人与不同适配器之间分别保存上下文。
+
+模型上下文包含当前用户、机器人、来源和被提及用户的信息。引用消息会单独标注原发送者，避免被当成当前用户的发言。工具权限仍从真实消息发送人的权限读取，不接受模型或聊天文本指定的身份。
+
+旧版未按完整身份隔离的历史不会自动复用。
+
+## 系统能力与工具
+
+插件从 System 的 `CapabilityManagement` 获取当前调用者可用的能力，转换成模型或 MCP 工具。扩展功能应注册 System 能力；旧的 `AiToolUtils.registerSimpleTool` 和 `registerToolFactory` 已移除。
+
+聊天可额外配置能力白名单：
+
+```yaml
+bot:
+  plugin:
+    ai:
+      capabilities: []
+```
+
+不配置时，按消息发送人的真实权限选择能力；空数组表示不使用工具；非空数组填写能力 ID。配置类型错误会直接报错，不会降级成无限制。
+
+工具参数统一为 `{"input": ...}`，其中 `input` 必须符合能力公布的输入 schema。工具名称由能力 ID 生成，不应自行猜测；通过模型工具列表或 MCP 的 `tools/list` 获取。
+
+## 外置 harness 配置
+
+HTTP API 与 MCP 可同时启用，默认均关闭，复用 System 的 WebServer 地址和端口。
+
+```yaml
+bot:
+  plugin:
+    ai:
+      access:
+        http:
+          enabled: true
+        mcp:
+          enabled: true
+        allowedOrigins: []
+        clients:
+          - id: local-harness
+            token: "替换成至少32字符的独立随机凭据"
+            auth: ORDINARY_MEMBER
+            fullAccess: false
+            capabilities: []
+            observeSystem: false
+            observeMessages: false
+```
+
+将 `capabilities` 替换为允许该客户端调用的能力 ID。所有请求使用 `Authorization: Bearer <token>`；此凭据与模型 `apiKey` 分开配置。客户端 ID 必须唯一，不同 harness 需要独立的执行记录访问范围时，应分别配置客户端。
+
+`fullAccess: true` 表示不再限制能力白名单，但仍检查 `auth`。需要管理能力时可配置 `auth: ADMINISTRATOR`。权限只能由服务端配置授予，请求体不能自行提升权限。
+
+可为客户端添加明确目标：
+
+```yaml
+target:
+  adapterId: "适配器运行标识"
+  botId: "机器人账号"
+  sourceId: "接收人或群号"
+```
+
+目标必须完整；错误类型或缺失字段会被拒绝。外部目标不等同于收到一条用户消息，不会伪造发送人的 `BotApi`；依赖真实消息上下文的能力不能因此直接从外部调用。
+
+带有 `Origin` 的请求必须精确匹配 `allowedOrigins`；空数组拒绝所有带 Origin 的请求，不影响未携带 Origin 的服务端 harness。
+
+## HTTP API
+
+请求体使用 `Content-Type: application/json`。
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/ai/capabilities` | 查询当前客户端可用能力及输入 schema |
+| POST | `/ai/capabilities/{id}/invoke` | 同步调用能力 |
+| POST | `/ai/executions` | 提交异步执行，返回执行记录 |
+| GET | `/ai/executions` | 查询当前客户端的执行记录 |
+| GET | `/ai/executions/{id}` | 查询单条执行记录 |
+| POST | `/ai/executions/{id}/cancel` | 取消执行 |
+| GET | `/ai/events` | 订阅 SSE 事件 |
+
+同步调用请求体：
+
+```json
+{
+  "input": {},
+  "timeoutMillis": 60000
 }
 ```
 
-工具名只能包含字母、数字、`_`、`-`，长度 1–64。默认不允许覆盖同名工具；需要替换时传 `replace=true`。复杂工具可用 `registerToolFactory`，工厂会为当前会话得到带 `botApi` 的 `AiToolContext`。
+异步调用在此基础上增加 `capabilityId`。示例中的 `input` 需要按具体能力 schema 填写。`timeoutMillis` 可省略，默认 60000，范围为 1–600000 毫秒。
 
-## 调用限制
+执行查询和取消仅限本客户端的记录，其他客户端即使配置为管理员也不能通过此入口读取。SSE 默认推送本客户端的执行事件，连接最长 5 分钟，心跳间隔 15 秒；断开后重新连接并查询执行记录补齐状态，不提供事件重放。
 
-限制上下文与迭代次数，给外部工具增加超时、参数校验和权限检查；不要让模型直接拼 SQL、文件路径或平台管理操作。API Key 使用部署密钥，不写入 YAML 样例仓库。
+系统事件需启用 `observeSystem`，消息事件需启用 `observeMessages`，两者都要求 `fullAccess: true` 且权限为 `ADMINISTRATOR`。消息事件按配置的 `target` 过滤；未配置目标时不限定消息来源。
+
+## MCP Streamable HTTP
+
+MCP 地址为 `/ai/mcp`，使用同一套 Bearer 凭据。支持协议版本 `2025-03-26`、`2025-06-18` 和 `2025-11-25`。
+
+1. POST `initialize`，请求头 `Accept` 同时包含 `application/json, text/event-stream`。
+2. 保存响应头 `Mcp-Session-Id`，后续请求携带该会话标识和协商后的 `MCP-Protocol-Version`。
+3. 发送 `notifications/initialized` 后，通过 `tools/list` 获取工具，通过 `tools/call` 调用。
+4. 使用 `notifications/cancelled` 取消当前会话中的请求；结束时 DELETE `/ai/mcp` 关闭会话。
+
+不同 MCP 会话可以使用相同的 JSON-RPC 请求 ID，取消操作不会跨会话。会话绑定客户端身份，闲置 30 分钟过期，最多同时保留 128 个会话；过期或关闭后需重新初始化。
+
+POST 使用 JSON 响应；不提供 MCP GET 事件流，GET 返回 405。执行事件通过前述 HTTP SSE 入口订阅，使用它时还需启用 HTTP 接入。插件停用会取消其管理的待执行任务并清理 MCP 会话。
