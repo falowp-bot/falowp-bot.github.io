@@ -51,7 +51,7 @@ bot:
 src/main/resources/plugins/ai/system-prompt.txt
 ```
 
-文件存在时优先使用其内容；不存在时继续读取原有的 `systemPrompt` 配置。
+文件存在时优先使用其内容；不存在时继续读取原有的 `systemPrompt` 配置。每轮聊天开始时重新读取人设，运行时更新 `systemPrompt` 后下一轮生效；文件仍存在时以文件为准。打包在 JAR 内的资源文件需要更新部署才能更换。
 
 ## 用户与会话隔离
 
@@ -108,16 +108,9 @@ bot:
 
 `fullAccess: true` 表示不再限制能力白名单，但仍检查 `auth`。需要管理能力时可配置 `auth: ADMINISTRATOR`。权限只能由服务端配置授予，请求体不能自行提升权限。
 
-可为客户端添加明确目标：
+从 `-ai:3.0.0-alpha.2.1` 起，客户端配置使用 `defaultTarget` 指定调用默认值，`allowedTargets` 指定普通客户端可选择的调用范围，`observeTargets` 单独指定消息订阅范围。完整管理员可在每次请求中自由选择 `target`；普通客户端只能选择 `allowedTargets` 中的目标。一个客户端可同时订阅多个群聊和私聊，`observeTargets: []` 表示不限定来源。
 
-```yaml
-target:
-  adapterId: "适配器运行标识"
-  botId: "机器人账号"
-  sourceId: "接收人或群号"
-```
-
-目标必须完整；错误类型或缺失字段会被拒绝。`ADMINISTRATOR` 且 `fullAccess: true` 的客户端可以在 HTTP 请求或 MCP `arguments` 中传入 `target` 覆盖本次目标；省略时使用配置目标。其他客户端不允许覆盖。使用 `system.bot.list` 发现可选择的账号。
+`GET /ai/access` 查询自身生效配置；完整访问的外部管理员可通过 `ai.access.client.get`、`ai.access.client.update` 按客户端 ID 查询和热更新。返回生效值，不返回 Token；更改影响现有事件连接，无需重启，重启后仍恢复 YAML。详细配置、迁移和请求示例见 [Harness 接入](/docs/plugins/angel-petals-harness/#一个客户端管理多个会话)。
 
 完全访问管理员还可以传入 `message: {userId, sourceType, nickname?, text?}`，其中 `sourceType` 为 `GROUP` 或 `PRIVATE`，用于 `system.message.invoke` 等需要用户上下文的能力。这是管理员代用户调用，权限来自服务端配置，不能由请求指定 `auth`。执行记录保存 `target` 和 `userId`。异步执行和能力定时任务同样保存本次上下文；不修改客户端的默认目标或观察范围。
 
@@ -145,12 +138,17 @@ Angel Petals 当前配置为 `mention`。外部模式下，只把符合条件的
 
 运行时通过 `system.config.update` 修改 `bot.plugin.ai.messageMode`，后续消息立即按新模式处理；写入应用 YAML 后重启可持久保留。非法值会报错，不会自动扩大为全量。
 
+## 外部消息入口排序
+
+`bot.plugin.ai.access.order` 默认为 `2147483647`，harness 作为普通消息插件排在业务插件之后。前面的插件终止传播时不再推送给 harness；未终止时继续按顺序执行。SSE `message` 仅来自这个消息入口，不再转发原始消息广播。修改 `order` 后重启生效，可通过 `/ai/access` 查询实际顺序。`all` / `mention` 和订阅范围在这个入口生效，不改变插件终止传播规则。
+
 ## HTTP API
 
 请求体使用 `Content-Type: application/json`。
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
+| GET | `/ai/access` | 查询当前客户端最终生效的配置（无凭据） |
 | GET | `/ai/capabilities` | 查询当前客户端可用能力及输入 schema |
 | POST | `/ai/capabilities/{id}/invoke` | 同步调用能力 |
 | POST | `/ai/executions` | 提交异步执行，返回执行记录 |
@@ -170,9 +168,9 @@ Angel Petals 当前配置为 `mention`。外部模式下，只把符合条件的
 
 异步调用在此基础上增加 `capabilityId`。示例中的 `input` 需要按具体能力 schema 填写。`timeoutMillis` 可省略，默认 60000，范围为 1–600000 毫秒。
 
-执行查询和取消仅限本客户端的记录，其他客户端即使配置为管理员也不能通过此入口读取。SSE 默认推送本客户端的执行事件，连接最长 5 分钟，心跳间隔 15 秒；断开后重新连接并查询执行记录补齐状态，不提供事件重放。
+执行查询和取消仅限本客户端的记录，其他客户端即使配置为管理员也不能通过此入口读取。SSE 默认推送本客户端的执行事件，不设固定连接时长上限，心跳间隔 15 秒；断开后重新连接并查询执行记录补齐状态，不提供事件重放。
 
-系统事件需启用 `observeSystem`，消息事件需启用 `observeMessages`，两者都要求 `fullAccess: true` 且权限为 `ADMINISTRATOR`。消息事件按配置的 `target` 过滤；未配置目标时不限定消息来源。
+系统事件需启用 `observeSystem`，消息事件需启用 `observeMessages`，两者都要求 `fullAccess: true` 且权限为 `ADMINISTRATOR`。消息事件按 `observeTargets` 列表过滤；空数组时不限定来源。客户端 `messageMode` 可覆盖全局模式，`null` 表示继承。建立连接及生效配置变化时会发送 `subscription` 事件，Token 失效、客户端删除或停用接入会关闭连接；观察权限收回后停止推送对应事件。
 
 ## MCP Streamable HTTP
 
@@ -185,6 +183,16 @@ MCP 地址为 `/ai/mcp`，使用同一套 Bearer 凭据。支持协议版本 `20
 
 不同 MCP 会话可以使用相同的 JSON-RPC 请求 ID，取消操作不会跨会话。会话绑定客户端身份，闲置 30 分钟过期，最多同时保留 128 个会话；过期或关闭后需重新初始化。
 
-POST 使用 JSON 响应；不提供 MCP GET 事件流，GET 返回 405。执行事件通过前述 HTTP SSE 入口订阅，使用它时还需启用 HTTP 接入。插件停用会取消其管理的待执行任务并清理 MCP 会话。
+POST 使用 JSON 响应；不提供 MCP GET 事件流，GET 返回 405。执行事件通过前述 HTTP SSE 入口订阅，使用它时还需启用 HTTP 接入。初始化返回的服务版本随 AI 插件构建版本更新。工具列表不提供变更通知，插件或权限调整后需重新调用 `tools/list`。
+
+## 启停与执行生命周期
+
+停用“AI接入”会终止正在处理的接入请求和事件连接、请求取消通过 `/ai/executions` 提交的执行，并清理 MCP 会话。重新启用后 HTTP 入口恢复，SSE 需要重连，MCP 需要重新初始化。只关闭 HTTP/MCP 配置开关或撤销 Token 会阻止后续访问，不等同于停用插件，也不会自动撤销已经提交的执行。
+
+通过 `system.task.create` 创建的定时任务由 system 管理，保留创建时的调用身份和目标。harness 断线、Token 撤销或停用“AI接入”不会取消这些任务，需要调用 `system.task.cancel` 显式取消；应用重启后任务丢失。这与 `/ai/executions` 的一次性异步执行不同。
+
+内置聊天的执行和排队任务由“AI”插件生命周期管理。停用后取消这些任务，重新启用可继续接收消息；聊天队列满时回复繁忙提示。`chat.enabled` 与 HTTP/MCP 的模式切换、`access.order` 调整仍需重启，消息范围和客户端观察配置按前文说明热更新。
+
+事件流没有离线消息存储或消息重放，harness 未连接或断线期间的消息不会在重连后补发。执行状态可通过执行查询接口补齐，聊天消息不能通过该接口补齐。
 
 Angel Petals 的外部管理部署与客户端实现步骤见 [Harness 接入](/docs/plugins/angel-petals-harness)。
