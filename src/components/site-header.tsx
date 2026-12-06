@@ -17,7 +17,8 @@ function GitHubIcon({ className }: { className?: string }) {
 export function SiteHeader() {
   const pathname = usePathname();
   const pluginActive = pathname.startsWith("/docs/plugins");
-  const docsActive = pathname.startsWith("/docs") && !pluginActive;
+  const adapterActive = pathname.startsWith("/docs/adapters");
+  const docsActive = pathname.startsWith("/docs") && !pluginActive && !adapterActive;
 
   return <header className="site-header">
     <Surface variant="default" className="site-header-surface">
@@ -26,6 +27,7 @@ export function SiteHeader() {
           <Link href="/" className="brand-link"><span className="brand-mark"><Sparkles className="size-5" /></span><span className="brand-copy"><strong>小花落</strong></span></Link>
           <nav className="desktop-nav" aria-label="主导航">
             <Link className="header-nav-link" data-active={docsActive} href="/docs">文档</Link>
+            <Link className="header-nav-link" data-active={adapterActive} href="/docs/adapters">适配器</Link>
             <Link className="header-nav-link" data-active={pluginActive} href="/docs/plugins">插件</Link>
           </nav>
         </div>

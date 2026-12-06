@@ -14,8 +14,12 @@ export const docsNavigation: DocsNavGroup[] = [
     { href: "/docs/system/events", label: "事件" }, { href: "/docs/system/hooks", label: "Hook" },
     { href: "/docs/system/scheduling", label: "定时任务" }, { href: "/docs/system/help", label: "帮助系统" },
   ]},
-  { title: "平台接入", icon: Cable, prefixes: ["/docs/adapters"], items: [
-    { href: "/docs/adapters", label: "适配器概览" }, { href: "/docs/adapters/napcat", label: "NapCat" },
+  { title: "适配器", icon: Cable, prefixes: ["/docs/adapters"], items: [
+    { href: "/docs/adapters", label: "适配器概览" },
+    { href: "/docs/adapters/qq-native", label: "QQNative 接入与配置" },
+    { href: "/docs/adapters/qq-native/extensions", label: "QQNative 扩展接口" },
+    { href: "/docs/adapters/qq-native/native-bridge", label: "QQNative 原生桥接" },
+    { href: "/docs/adapters/napcat", label: "NapCat" },
     { href: "/docs/adapters/official-qq", label: "QQ 官方机器人" }, { href: "/docs/adapters/telegram", label: "Telegram" },
   ]},
   { title: "功能扩展", icon: Boxes, prefixes: ["/docs/plugins", "/docs/utilities", "/docs/tools"], items: [
