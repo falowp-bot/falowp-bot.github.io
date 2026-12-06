@@ -26,6 +26,8 @@ dependencies {
 bot:
   plugin:
     ai:
+      chat:
+        enabled: true
       apiKey: "YOUR_API_KEY"
       baseUrl: "https://api.openai.com"
       model: "YOUR_MODEL"
@@ -79,6 +81,8 @@ bot:
 ## 外置 harness 配置
 
 HTTP API 与 MCP 可同时启用，默认均关闭，复用 System 的 WebServer 地址和端口。
+
+从 `-ai:3.0.0-alpha.1.2` 起，`chat.enabled` 控制内置聊天，默认 `true`。启动时只有 `chat.enabled: true` 且 HTTP、MCP 均关闭才注册聊天入口；任一外部接入开启时优先使用外部模式。修改模式后重启应用。运行中开启外部接入或关闭聊天会阻止新消息和尚未开始处理的排队消息进入模型，已在执行的模型请求不会因此自动取消。
 
 ```yaml
 bot:

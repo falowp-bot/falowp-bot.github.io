@@ -5,11 +5,11 @@ description: 外置 AI 通过 MCP 或 HTTP 管理 Angel Petals 的连接参数�
 
 # Angel Petals 外部 harness 接入
 
-本文供外置 AI harness 的开发者和执行代理阅读，对应正在测试的 v3.0.0。Angel Petals 启动时停用内置 `AiChat`，移除旧 Koog 模型注册、模型凭据与人设资源，保留 `falowp-bot-plugin-ai` 提供 MCP 和 HTTP。模型、API Key、人设和推理循环由 harness 管理。
+本文供外置 AI harness 的开发者和执行代理阅读，对应正在测试的 v3.0.0。Angel Petals 通过 `bot.plugin.ai.chat.enabled: false` 关闭内置聊天，移除旧 Koog 模型注册、模型凭据与人设资源，保留 `falowp-bot-plugin-ai` 提供 MCP 和 HTTP。模型、API Key、人设和推理循环由 harness 管理。
 
 ## 构建前提
 
-应用依赖的 `falowp-bot-plugin-ai` 必须包含 `AiAccess` 与 `AiMcp`。旧版同名 `3.0.0-alpha.1` 包仅有模型聊天，开启配置也不会出现接口。开发环境需先将当前新版 `-ai` 安装到本地 Maven，再重新构建 Angel Petals；部署环境必须使用此次重新构建的应用产物。不要只替换旧 jar 旁边的配置文件。
+本文的配置互斥规则要求 `falowp-bot-plugin-ai:3.0.0-alpha.1.2` 或后续兼容版本；`3.0.0-alpha.1.1` 尚不支持聊天开关。应用依赖的 `falowp-bot-plugin-ai` 必须包含 `AiAccess` 与 `AiMcp`。旧版同名 `3.0.0-alpha.1` 包仅有模型聊天，开启配置也不会出现接口。开发环境需先将当前新版 `-ai` 安装到本地 Maven，再重新构建 Angel Petals；部署环境必须使用此次重新构建的应用产物。不要只替换旧 jar 旁边的配置文件。
 
 ## 部署方提供的连接信息
 
@@ -26,9 +26,11 @@ description: 外置 AI 通过 MCP 或 HTTP 管理 Angel Petals 的连接参数�
 
 端口来自应用的 `bot.system.web.port`。外部 Token 与模型 API Key、系统 Web Basic Auth 密码分别独立。此 Token 可以调用全部已注册管理能力，包括读取敏感配置与停用插件，应只交给受信任的 harness。远程部署通过 HTTPS 或受控隧道连接。
 
-启动 Angel Petals 前，设置 `FALOWP_HARNESS_TOKEN`，长度为 32–4096 字符，不含空白。可以用 `openssl rand -hex 32` 生成随机值，保存在部署环境的凭据配置中，并把同一值交给 harness。不要每次启动重新生成，否则客户端保存的 Token 会失效。缺少或不合法的 Token 会阻止应用启动。仓库中不保存实际凭据。
+Angel Petals 已在应用配置 `bot.plugin.ai.access.clients[0].token` 中设置独立随机 Token。部署方将此值安全交给 harness，客户端使用同一值作为 Bearer 凭据。公开文档不包含实际 Token。
 
-应用启动时将 Token 注入配置的第一个客户端。默认只有上述一个客户端；增加独立客户端时需分别设置凭据，不要直接共用执行记录身份。启动脚本仍使用原来的 jar 启动命令，只需额外提供此环境变量。
+接入参数只从应用 YAML 配置读取，不使用启动代码注入或环境变量覆盖。修改 Token 时更新 `bot.plugin.ai.access.clients` 中对应客户端的 `token`，重启应用，并同步更新 harness。Token 至少 32 字符；空值或过短的凭据不能通过鉴权。
+
+默认只有上述一个客户端；增加独立客户端时在 `clients` 列表中分别设置 ID、Token 和权限。应用继续使用原来的 jar 启动命令，无需额外的接入环境变量。
 
 `allowedOrigins: []` 允许不带 Origin 的服务端客户端；带 Origin 的浏览器请求会被拒绝。浏览器集成需要部署方配置精确的允许来源，不能仅靠客户端修改请求体提升权限。
 
@@ -87,7 +89,7 @@ description: 外置 AI 通过 MCP 或 HTTP 管理 Angel Petals 的连接参数�
 
 ## HTTP 接法
 
-下面的 shell 示例假设部署方已经设置 `BOT_URL`（不含末尾斜线）和 `FALOWP_HARNESS_TOKEN`。先发现能力，不要自行猜参数。
+下面的 shell 示例在 harness 端执行，假设已经设置 `BOT_URL`（不含末尾斜线），并把部署方提供的 Token 保存到客户端的 `FALOWP_HARNESS_TOKEN` 环境变量中。先发现能力，不要自行猜参数。
 
 ```bash
 curl --fail-with-body "$BOT_URL/ai/capabilities" \
@@ -139,7 +141,7 @@ curl -N "$BOT_URL/ai/events" \
 
 ## 可管理范围与限制
 
-通过能力列表可发现系统状态、插件列表与启停、消息入口启停、配置读写、适配器管理、定时能力任务等。能力参数以当前服务返回的 schema 为准。运行时配置变更不自动写回 YAML，重启后仍使用应用配置和启动时注入的 Token。
+通过能力列表可发现系统状态、插件列表与启停、消息入口启停、配置读写、适配器管理、定时能力任务等。能力参数以当前服务返回的 schema 为准。运行时配置变更不自动写回 YAML，重启后仍使用应用 YAML 配置。
 
 向指定机器人和群聊发送消息，需要在服务端客户端配置中添加完整目标：
 
@@ -154,14 +156,14 @@ target:
 
 外部客户端没有真实消息发送人的 `BotApi`。因此，发现 `system.message.invoke` 并不意味着能够从外部执行所有旧消息命令。Angel Petals 的“全部签到”依赖真实用户及来源上下文，本次没有将其改为独立外部能力；外部直接调用会失败。要支持代用户签到，必须另行提供明确的身份绑定、授权和业务能力，不能伪造聊天消息或用管理员 Token 假冒用户。
 
-不要停用 `com.blr19c.falowp.bot.plugins.ai.AiAccess`，否则会关闭自身接入。内置 `AiChat` 每次启动均被停用，harness 无需重新启用它。
+不要停用 `com.blr19c.falowp.bot.plugins.ai.AiAccess`，否则会关闭自身接入。内置聊天入口在外部模式下不会注册，harness 无需启用它。`chat.enabled: false` 也可在两个外部接口都关闭时单独禁用聊天。任何一个外部接口开启时，即使 `chat.enabled: true` 也优先使用外部模式。模式切换后重启应用。
 
 ## 验收与错误排查
 
-1. 启动应用，确认配置的 Token 已提供；此步骤不需要配置模型 API Key。
+1. 启动应用，使用 YAML 中的 Token；此步骤不需要配置模型 API Key。
 2. HTTP 请求能力列表并调用 `system.status`，验证鉴权和能力执行。
 3. MCP 完成初始化、工具发现和状态查询，验证会话及参数封装。
-4. 查询插件列表，确认内置 `AiChat` 为停用状态，`AiAccess` 可用。
+4. 查询消息插件列表，确认没有内置 AI 聊天入口，`AiAccess` 接口可用。
 5. 发送“@机器人 全部签到”，确认原业务插件处理，内置 AI 不再回复；本次没有改变签到业务。
 
 | 响应 | 排查方向 |
