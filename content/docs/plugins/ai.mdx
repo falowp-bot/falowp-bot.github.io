@@ -117,9 +117,31 @@ target:
   sourceId: "接收人或群号"
 ```
 
-目标必须完整；错误类型或缺失字段会被拒绝。外部目标不等同于收到一条用户消息，不会伪造发送人的 `BotApi`；依赖真实消息上下文的能力不能因此直接从外部调用。
+目标必须完整；错误类型或缺失字段会被拒绝。`ADMINISTRATOR` 且 `fullAccess: true` 的客户端可以在 HTTP 请求或 MCP `arguments` 中传入 `target` 覆盖本次目标；省略时使用配置目标。其他客户端不允许覆盖。使用 `system.bot.list` 发现可选择的账号。
+
+完全访问管理员还可以传入 `message: {userId, sourceType, nickname?, text?}`，其中 `sourceType` 为 `GROUP` 或 `PRIVATE`，用于 `system.message.invoke` 等需要用户上下文的能力。这是管理员代用户调用，权限来自服务端配置，不能由请求指定 `auth`。执行记录保存 `target` 和 `userId`。异步执行和能力定时任务同样保存本次上下文；不修改客户端的默认目标或观察范围。
+
+完整发送、代用户执行及定时调用示例见 [Harness 接入](/docs/plugins/angel-petals-harness/)。
 
 带有 `Origin` 的请求必须精确匹配 `allowedOrigins`；空数组拒绝所有带 Origin 的请求，不影响未携带 Origin 的服务端 harness。
+
+## 消息触发范围
+
+`bot.plugin.ai.messageMode` 同时控制内置 API Key 聊天和外部 harness 的 SSE 消息事件：
+
+```yaml
+bot:
+  plugin:
+    ai:
+      messageMode: mention
+```
+
+- `mention`：只处理真正 @机器人的群消息，私聊正常触发。默认使用此模式。
+- `all`：处理全部收到的消息，群消息无需 @。
+
+Angel Petals 当前配置为 `mention`。外部模式下，只把符合条件的消息推送给 harness；是否调用模型、如何回复仍由 harness 决定。事件包含 `atMe` 字段（私聊也为 `true`）。此配置不限制主动 HTTP/MCP 能力调用，也不影响原有业务插件的消息处理。
+
+运行时通过 `system.config.update` 修改 `bot.plugin.ai.messageMode`，后续消息立即按新模式处理；写入应用 YAML 后重启可持久保留。非法值会报错，不会自动扩大为全量。
 
 ## HTTP API
 

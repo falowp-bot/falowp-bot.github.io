@@ -83,7 +83,7 @@ Angel Petals 已在应用配置 `bot.plugin.ai.access.clients[0].token` 中设�
 }
 ```
 
-`arguments` 只允许 `input`，不能放入伪造用户身份、权限或 HTTP 的 `timeoutMillis`。读取工具结果时检查 `isError`，文本内容是序列化的业务结果。HTTP 200 不代表工具执行成功。
+普通客户端的 `arguments` 只允许 `input`。`ADMINISTRATOR` 且 `fullAccess: true` 的客户端还可以传入 `target` 和 `message`，用于选择目标并代指定用户执行命令；不能传入 `auth` 或 HTTP 的 `timeoutMillis`。读取工具结果时检查 `isError`，文本内容是序列化的业务结果。HTTP 200 不代表工具执行成功。
 
 取消调用可发送 `notifications/cancelled`，参数为 `{"requestId":3}`，作用域仅当前 MCP 会话。结束时 DELETE `/ai/mcp` 并携带会话、版本和鉴权请求头。会话闲置 30 分钟过期，最多 128 个会话；会话失效后重新初始化。GET `/ai/mcp` 返回 405，服务端不提供 MCP GET 事件流。
 
@@ -137,24 +137,77 @@ curl -N "$BOT_URL/ai/events" \
 
 默认可以收到本客户端的 `execution` 事件，以及已启用的 `system` 事件。心跳为 SSE 注释，间隔 15 秒。连接最长 5 分钟；断开后重连，并重新查询执行和系统状态。接口不支持事件重放，不能把它作为可靠消息队列。
 
-Angel Petals 已开启客户端的 `observeMessages`，当前未配置 `target`，会推送所有来源的消息事件。若需限制观察范围，可配置 `target`。消息事件包含适配器、机器人、来源、消息及用户 ID 和正文，但目前不包含完整的 @、引用、附件或“已被哪个插件消费”的状态。不能直接把所有消息事件都送给模型回复，否则可能再次与“全部签到”等业务命令重复响应。
+Angel Petals 已开启客户端的 `observeMessages`，当前未配置 `target`，会观察所有来源，但当前 `messageMode: mention` 只推送群聊 @机器人和私聊消息。若需限定会话，可配置 `target`。消息事件包含适配器、机器人、来源、消息及用户 ID 和正文，但目前不包含完整的 @、引用、附件或“已被哪个插件消费”的状态。不能直接把所有消息事件都送给模型回复，否则可能再次与“全部签到”等业务命令重复响应。
+
+## 消息触发范围
+
+`bot.plugin.ai.messageMode` 同时控制内置 API Key 聊天和外部 harness 的 SSE 消息事件：
+
+```yaml
+bot:
+  plugin:
+    ai:
+      messageMode: mention
+```
+
+- `mention`：只处理真正 @机器人的群消息，私聊正常触发。默认使用此模式。
+- `all`：处理全部收到的消息，群消息无需 @。
+
+Angel Petals 当前配置为 `mention`。外部模式下，只把符合条件的消息推送给 harness；是否调用模型、如何回复仍由 harness 决定。事件包含 `atMe` 字段（私聊也为 `true`）。此配置不限制主动 HTTP/MCP 能力调用，也不影响原有业务插件的消息处理。
+
+运行时通过 `system.config.update` 修改 `bot.plugin.ai.messageMode`，后续消息立即按新模式处理；写入应用 YAML 后重启可持久保留。非法值会报错，不会自动扩大为全量。
 
 ## 可管理范围与限制
 
 通过能力列表可发现系统状态、插件列表与启停、消息入口启停、配置读写、适配器管理、定时能力任务等。能力参数以当前服务返回的 schema 为准。运行时配置变更不自动写回 YAML，重启后仍使用应用 YAML 配置。
 
-向指定机器人和群聊发送消息，需要在服务端客户端配置中添加完整目标：
+### 选择机器人和发送目标
 
-```yaml
-target:
-  adapterId: "从适配器列表确认的运行标识"
-  botId: "机器人账号"
-  sourceId: "群号或接收人ID"
+先调用 `system.bot.list`，取得可选择的 `adapterId` 和 `botId`。`adapterId` 是运行标识，不一定等于消息事件中的适配器简称。消息事件新增 `target` 对象；可以唯一确定机器人时，它可直接用于调用，无法确定时为 `null`，需先查询机器人列表。
+
+Angel Petals 的客户端已配置 `auth: ADMINISTRATOR` 和 `fullAccess: true`，可在每次 HTTP 请求或 MCP 的 `arguments` 中选择目标，不需要为每个群修改 YAML：
+
+```json
+{
+  "target": {
+    "adapterId": "com.blr19c.falowp.bot.adapter.qqnative.adapter.QQNativeApplication",
+    "botId": "机器人账号",
+    "sourceId": "群号"
+  },
+  "input": {"sourceId": "群号", "group": true, "text": "你好"}
+}
 ```
 
-调用 `system.message.send` 时，按 schema 填入 `sourceId`、`group` 和 `text`，接收人必须与配置目标一致。`target` 是服务端授予的范围，不是模型自行传入的权限。
+以上参数用于 `system.message.send`；`input.sourceId` 必须与本次 `target.sourceId` 一致。私聊时使用接收人 ID 并设置 `group: false`。目标仍必须有可用的机器人连接和联系人；开放权限不会让离线账号自动上线。
 
-外部客户端没有真实消息发送人的 `BotApi`。因此，发现 `system.message.invoke` 并不意味着能够从外部执行所有旧消息命令。Angel Petals 的“全部签到”依赖真实用户及来源上下文，本次没有将其改为独立外部能力；外部直接调用会失败。要支持代用户签到，必须另行提供明确的身份绑定、授权和业务能力，不能伪造聊天消息或用管理员 Token 假冒用户。
+服务端客户端配置中的 `target` 对完全访问管理员是默认调用目标，省略请求目标时使用它；对普通客户端仍是固定授权范围，不能通过请求覆盖。消息观察范围仍由配置中的 `target` 控制，请求中的目标不会修改后续请求或 SSE 的范围。
+
+### 代用户执行旧消息命令
+
+先通过 `system.message.list` 查找命令的 `pluginId`，再调用 `system.message.invoke`：
+
+```json
+{
+  "target": {
+    "adapterId": "com.blr19c.falowp.bot.adapter.qqnative.adapter.QQNativeApplication",
+    "botId": "机器人账号",
+    "sourceId": "群号"
+  },
+  "message": {
+    "userId": "要执行签到的用户QQ号",
+    "sourceType": "GROUP",
+    "nickname": "用户昵称",
+    "text": "全部签到"
+  },
+  "input": {"pluginId": "从消息插件列表取得的ID", "args": []}
+}
+```
+
+`message` 必须指定 `userId` 和 `sourceType`（`GROUP` 或 `PRIVATE`），`nickname`、`text` 可选。这里是管理员明确代指定用户执行，不是平台收到的真实消息。权限来自客户端配置，不能在 `message` 中传入 `auth`。执行记录保留 harness 的 `callerId`、本次 `target` 和代执行的 `userId`。
+
+“全部签到”会按这里的用户 ID 和来源 ID 查询原有绑定。没有绑定或业务接口失败，仍由原插件处理。`args` 对应正则捕获组；不会从 `text` 自动提取。命令执行仍经过插件启用状态、匹配约束、队列和 Hook；仅依赖平台原始附件或事件对象的插件需要单独提供能力接口。返回 `completed: true` 表示命令执行完毕，具体业务结果通常由机器人发回目标会话。
+
+HTTP `/ai/executions` 同样支持 `target`、`message`，另加 `capabilityId`。调用 `system.task.create` 时把目标和用户放在外层，任务会保存这份上下文，在每次触发时重新解析机器人连接；任务不会随着后续请求改变目标。任务只在本次进程中有效。
 
 不要停用 `com.blr19c.falowp.bot.plugins.ai.AiAccess`，否则会关闭自身接入。内置聊天入口在外部模式下不会注册，harness 无需启用它。`chat.enabled: false` 也可在两个外部接口都关闭时单独禁用聊天。任何一个外部接口开启时，即使 `chat.enabled: true` 也优先使用外部模式。模式切换后重启应用。
 
@@ -164,7 +217,7 @@ target:
 2. HTTP 请求能力列表并调用 `system.status`，验证鉴权和能力执行。
 3. MCP 完成初始化、工具发现和状态查询，验证会话及参数封装。
 4. 查询消息插件列表，确认没有内置 AI 聊天入口，`AiAccess` 接口可用。
-5. 发送“@机器人 全部签到”，确认原业务插件处理，内置 AI 不再回复；本次没有改变签到业务。
+5. 发送“@机器人 全部签到”，确认原业务插件处理，内置 AI 不再回复；原有签到业务保持原样。
 
 | 响应 | 排查方向 |
 | --- | --- |
