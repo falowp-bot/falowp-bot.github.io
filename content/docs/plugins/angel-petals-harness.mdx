@@ -9,7 +9,7 @@ description: 外置 AI 通过 MCP 或 HTTP 管理 Angel Petals 的连接参数�
 
 ## 构建前提
 
-基础完整控制要求 system 与 plugins 使用 `3.0.0-alpha.2`，本文的独立订阅配置及长连接管理另需 `-ai:3.0.0-alpha.2.1`。Angel Petals 的依赖也需统一升级后重新构建；只替换旧应用旁的 YAML 不会增加这些能力。`3.0.0-alpha.1.2` 已支持内置聊天与外部接入互斥，但没有本文新增的动态目标、代用户调用和 `messageMode` 开关。
+基础完整控制要求 system 与 plugins 使用 `3.0.0-alpha.2`，独立订阅配置及长连接管理从 `-ai:3.0.0-alpha.2.1` 起提供，本文新增附件与续聊能力需 `-ai:3.0.0-alpha.2.2`。Angel Petals 的依赖也需统一升级后重新构建；只替换旧应用旁的 YAML 不会增加这些能力。`3.0.0-alpha.1.2` 已支持内置聊天与外部接入互斥，但没有本文新增的动态目标、代用户调用和 `messageMode` 开关。
 
 ## 部署方提供的连接信息
 
@@ -22,7 +22,7 @@ description: 外置 AI 通过 MCP 或 HTTP 管理 Angel Petals 的连接参数�
 | 客户端 ID | `angel-petals-harness` |
 | 权限 | `ADMINISTRATOR`、`fullAccess: true` |
 | 系统事件 | 已开启 |
-| 用户消息事件 | 已开启，当前仅群聊 @机器人与私聊触发 |
+| 用户消息事件 | 已开启，当前群聊和私聊均需真实 @，群聊支持 120 秒续聊 |
 
 端口来自应用的 `bot.system.web.port`。外部 Token 与模型 API Key、系统 Web Basic Auth 密码分别独立。此 Token 可以调用全部已注册管理能力，包括读取敏感配置与停用插件，应只交给受信任的 harness。远程部署通过 HTTPS 或受控隧道连接。
 
@@ -138,7 +138,47 @@ curl -N "$BOT_URL/ai/events" \
 
 默认可以收到本客户端的 `execution` 事件，以及已启用的 `system` 事件。心跳为 SSE 注释，间隔 15 秒。服务端不再按固定时长主动断开；网络、代理超时、进程重启或权限失效仍可能中断，断开后重连并重新查询执行和系统状态。接口不支持事件重放，不能把它作为可靠消息队列。
 
-Angel Petals 已开启客户端的 `observeMessages`，当前 `observeTargets: []`，会观察所有来源，但当前 `messageMode: mention` 只推送群聊 @机器人和私聊消息。若需限定会话，可配置多个 `observeTargets`。消息事件包含适配器、机器人、来源、消息及用户 ID 和正文，但目前不包含完整的 @、引用和附件。只有按插件顺序实际分发到 harness 入口的消息才会推送，前面终止传播的业务命令不会进入该事件流。
+Angel Petals 已开启客户端的 `observeMessages`，当前 `observeTargets: []`，会观察所有来源，当前 `messageMode: mention_followup` 要求群聊和私聊真实 @，群聊同一用户在续聊窗口内可免 @。若需限定会话，可配置多个 `observeTargets`。消息事件包含适配器、机器人、来源、消息及用户 ID 和正文，并包含 `mentioned` 和 `attachments`；目前不包含完整的 @ 列表和引用对象。只有按插件顺序实际分发到 harness 入口的消息才会推送，前面终止传播的业务命令不会进入该事件流。
+
+## 附件下载与多模态输入
+
+需 `-ai:3.0.0-alpha.2.2`。Angel Petals 配置为每个附件最多 5 MiB、缓存 2 小时。`message` 事件示例中的附件部分如下，其他身份和目标字段保持原样：
+
+```json
+{
+  "text": "看看这张图片",
+  "mentioned": true,
+  "attachments": [
+    {
+      "id": "服务端生成的附件ID",
+      "type": "image",
+      "name": "图片1",
+      "size": 102400,
+      "expiresAt": 1800007200000,
+      "downloadPath": "/ai/resources/服务端生成的附件ID"
+    }
+  ]
+}
+```
+
+`type` 支持 `image`、`voice`、`video`、`file`。`size` 是字节，`expiresAt` 是登记时生成的 Unix 毫秒到期时间，示例时间不代表实际有效期。收到事件后：
+
+1. 读取 `text` 与 `attachments`，无附件的纯文本消息正常处理。
+2. 按需使用同一 Bearer Token 请求 `BOT_URL + downloadPath`；不要直接把适配器本地路径交给外部模型。
+3. 根据下载响应的 `Content-Type` 和所用模型能力，上传、内联编码、转写或抽帧；这些模型处理步骤由 harness 实现。
+4. 在有效期内消费附件。404 后不要无限重试；服务重启或缓存清理也会使旧 ID 失效。
+
+```bash
+curl --fail-with-body "$BOT_URL/ai/resources/$RESOURCE_ID" \
+  -H "Authorization: Bearer $FALOWP_HARNESS_TOKEN" \
+  --output attachment.bin
+```
+
+下载是独立 HTTP 接口，MCP 客户端也使用它，不是 `tools/call`。HTTP 或 MCP 任一开启即可下载，无需提交 `target` 或 MCP 会话头。有效凭据加附件 ID 即可访问，ID 不按用户或客户端绑定；不要向不需要该附件的调用者转发 ID。
+
+已知超过上限的附件不会获取正文，只在 `text` 中出现“文件大于…MiB,不传输”，不会出现在 `attachments` 中。远程资源先检查 HEAD，大小未知、不支持的地址或检查超时同样改为文本提示。首次下载时才缓存内容，并发请求复用同一缓存；到期删除的是缓存副本，保留适配器原文件。每条消息最多 32 个附件。
+
+配置参数与内置 API Key 聊天的格式支持见 [图片、语音、视频和文件](/docs/plugins/ai/#图片语音视频和文件)。
 
 ## harness 的消息执行顺序
 
@@ -176,8 +216,12 @@ SSE 不再直接转发 system 的原始消息广播，也不提供绕过插件�
 bot:
   plugin:
     ai:
-      messageMode: mention
+      messageMode: mention_followup
+      followUpSeconds: 120
       chat: { enabled: false }
+      resources:
+        maxBytes: 5242880
+        cacheSeconds: 7200
       access:
         http: { enabled: true }
         mcp: { enabled: true }
@@ -201,7 +245,7 @@ bot:
 
 这样一条 SSE 连接可收到这两个来源的消息。希望观察所有群聊和私聊时，使用 `observeTargets: []`。Angel Petals 本地配置采用空数组。调用接口时仍使用请求中的 `target`，不会修改订阅范围。
 
-客户端可以单独配置 `messageMode: all` 或 `mention`；未配置或设为 `null` 时继承 `bot.plugin.ai.messageMode`。普通客户端的默认目标必须属于 `allowedTargets`，修改调用目标不会提升能力权限，也不能代用户调用。
+客户端可以单独配置 `messageMode: all`、`mention` 或 `mention_followup`；未配置或设为 `null` 时继承 `bot.plugin.ai.messageMode`。普通客户端的默认目标必须属于 `allowedTargets`，修改调用目标不会提升能力权限，也不能代用户调用。
 
 ### 按 ID 热更新与查询生效配置
 
@@ -226,7 +270,7 @@ curl --fail-with-body "$BOT_URL/ai/capabilities/ai.access.client.update/invoke" 
 
 ### 未收到消息时检查生效范围
 
-先看 `GET /ai/access` 或 `subscription`，确认 `observeMessages`、`messageMode`、`observeTargets`。`mention` 模式下普通群消息不推送；客户端观察消息还要求 `ADMINISTRATOR` 与 `fullAccess: true`。只有适配器实际收到、未被接收消息 Hook 拦截，并且按插件顺序轮到 harness 的消息才会进入事件流。收到 `system` 事件只说明连接可用，不能据此确认消息来源或过滤条件匹配。
+先看 `GET /ai/access` 或 `subscription`，确认 `observeMessages`、`messageMode`、`observeTargets`。`mention` 模式下普通群消息不推送；`mention_followup` 下普通私聊不推送，群聊只有真实 @ 或同一用户的有效续聊窗口内才推送；客户端观察消息还要求 `ADMINISTRATOR` 与 `fullAccess: true`。只有适配器实际收到、未被接收消息 Hook 拦截，并且按插件顺序轮到 harness 的消息才会进入事件流。收到 `system` 事件只说明连接可用，不能据此确认消息来源或过滤条件匹配。
 
 ## 消息触发范围
 
@@ -236,15 +280,19 @@ curl --fail-with-body "$BOT_URL/ai/capabilities/ai.access.client.update/invoke" 
 bot:
   plugin:
     ai:
-      messageMode: mention
+      messageMode: mention_followup
+      followUpSeconds: 120
 ```
 
-- `mention`：只处理真正 @机器人的群消息，私聊正常触发。默认使用此模式。
-- `all`：处理全部收到的消息，群消息无需 @。
+- `all`：处理全部收到且按插件顺序轮到 AI 的消息，群消息无需 @。
+- `mention`：处理真正 @机器人的群消息和全部私聊；插件默认值。
+- `mention_followup`：群聊和私聊都要求真正 @机器人；群聊触发后，同一用户在同一群的后续消息可免 @ 续聊。此模式从 `-ai:3.0.0-alpha.2.2` 起提供。
 
-Angel Petals 当前配置为 `mention`。外部模式下，只把符合条件的消息推送给 harness；是否调用模型、如何回复仍由 harness 决定。事件包含 `atMe` 字段（私聊也为 `true`）。此配置不限制主动 HTTP/MCP 能力调用，也不影响原有业务插件的消息处理。
+Angel Petals 的 `alpha.2.2` 配置采用 `mention_followup`，`followUpSeconds: 120`。每次实际交给 AI 的群聊发言重新计时两分钟；不同用户、群、机器人、适配器及客户端互相隔离。私聊不建立续聊窗口，每条都需要真实 @；手打“@昵称”不等于平台的 @ 消息。匹配检查以及前面的业务插件已经接管的消息不会开启或延长窗口。窗口仅在内存中保存，停用对应的“AI”或“AI接入”插件、或重启后清空。
 
-运行时通过 `system.config.update` 修改 `bot.plugin.ai.messageMode`，后续消息立即按新模式处理；写入应用 YAML 后重启可持久保留。非法值会报错，不会自动扩大为全量。
+外部模式下，是否调用模型、如何回复由 harness 决定。事件的 `atMe` 沿用系统语义，私聊也为 `true`；新增 `mentioned` 只表示真实 @，续聊消息可以是 `false`，不要据此再次丢弃服务端已接纳的消息。触发模式不限制主动 HTTP/MCP 能力调用，也不改变业务插件的排序。
+
+运行时通过 `system.config.update` 修改 `bot.plugin.ai.messageMode` 或 `bot.plugin.ai.followUpSeconds`，后续消息立即按新配置处理；客户端显式设置了模式时仍以客户端值为准。续聊时长允许 1–3600 秒，写入应用 YAML 后重启可持久保留。非法值会报错，不会自动扩大为全量。
 
 ## 可管理范围与限制
 
@@ -315,8 +363,16 @@ HTTP `/ai/executions` 同样支持 `target`、`message`，另加 `capabilityId`�
 | 400 | JSON、Content-Type、能力参数或协议请求不正确 |
 | 404 | 执行记录不可见/不存在；MCP 会话不存在或过期 |
 | 405（MCP GET） | 当前实现只接受 POST 和 DELETE，使用 Streamable HTTP 客户端 |
-| 409 | 当前运行状态不允许执行或资源已达上限 |
+| 409 | 统一状态错误；可能缺少用户上下文、机器人目标不可解析、插件停用、Hook 阻止或并发已满，需读取执行记录的原始 `error` |
 | 503 | 对应 HTTP/MCP 接入已关闭 |
 | 504 | 同步能力调用超时 |
 
 连接被拒绝时先确认 Web 服务已启动、端口为 8041 且网络可达。仅修改配置和通过编译，不等于已经启动部署；应以以上握手和只读能力调用确认连接成功。
+
+### “当前状态不允许执行”不等于不能代用户调用
+
+`alpha.2.2` 的 HTTP 层仍将 `IllegalStateException` 统一包装成 409 和“当前状态不允许执行”，仅凭这句话不能判断根因。先使用同一凭据查询 `GET /ai/executions`，按能力 ID、目标、用户和时间找到失败记录，读取 `error`；请求尚未进入能力执行阶段时可能没有记录，此时需检查请求和运行状态。
+
+`system.message.invoke` 要求用户与会话上下文。外部 harness 仅提供 `target` 而没有 `message` 时，会触发“调用消息插件必须指定用户和会话上下文”。完整管理员可以主动提供这些字段，不需要等待真人先发消息：`target`、`message`、`input` 在 HTTP 请求体或 MCP `arguments` 中必须处于同一层。`message.userId` 指定代执行用户，`message.sourceType` 指定群聊或私聊；`input.pluginId` 从 `system.message.list` 获取，`input.args` 填正则捕获组。
+
+不要把缺少上下文误判为权限不够，也不要反复修改 Token 或为每个目标新建客户端。具体参数见上方“代用户执行旧消息命令”。

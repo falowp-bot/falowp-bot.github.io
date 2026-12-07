@@ -7,13 +7,13 @@ description: 介绍 API Key 对话、人设、用户隔离、HTTP API 与 MCP �
 
 <Lead>`falowp-bot-plugin-ai` 提供被 AT 后的对话、上下文记录、系统能力调用，以及外置 harness 的 HTTP 和 MCP 接入。</Lead>
 
-本文对应正在测试的 v3.0.0 实现。System 提供能力注册、权限、执行管理和事件基础；模型调用与对外 AI 接口由本插件提供。
+本文对应正在测试的 `-ai:3.0.0-alpha.2.2`，依赖 system `3.0.0-alpha.2`。System 提供能力注册、权限、执行管理和事件基础；模型调用与对外 AI 接口由本插件提供。
 
 ## 添加依赖
 
 ```kotlin
 dependencies {
-    implementation("com.blr19c.falowp:falowp-bot-plugin-ai:${VERSION}")
+    implementation("com.blr19c.falowp:falowp-bot-plugin-ai:3.0.0-alpha.2.2")
     runtimeOnly("org.mariadb.jdbc:mariadb-java-client:${VERSION}")
 }
 ```
@@ -39,7 +39,7 @@ bot:
       contextMaxMessageChars: 800
 ```
 
-`baseUrl` 默认 OpenAI 地址；`maxIterations` 默认 10；上下文默认 10 轮、每条截断到 800 字符。插件在机器人被 AT 时以 `Int.MAX_VALUE` 顺序兜底匹配，通过队列接收请求，并对同一会话的处理加锁。
+`baseUrl` 默认 OpenAI 地址；`maxIterations` 默认 10；上下文默认 10 轮、每条截断到 800 字符。插件按 `messageMode` 以 `Int.MAX_VALUE` 顺序兜底匹配，通过队列接收请求，并对同一会话的处理加锁。
 
 模型服务须兼容 Chat Completions；支持自定义模型名称。`baseUrl` 可填写服务根地址、以 `/v1` 结尾的地址或完整的 `/chat/completions` 地址。`timeoutMillis` 默认 120000，限制一次对话的模型与工具循环总时长。
 
@@ -128,19 +128,52 @@ bot:
 bot:
   plugin:
     ai:
-      messageMode: mention
+      messageMode: mention_followup
+      followUpSeconds: 120
 ```
 
-- `mention`：只处理真正 @机器人的群消息，私聊正常触发。默认使用此模式。
-- `all`：处理全部收到的消息，群消息无需 @。
+- `all`：处理全部收到且按插件顺序轮到 AI 的消息，群消息无需 @。
+- `mention`：处理真正 @机器人的群消息和全部私聊；插件默认值。
+- `mention_followup`：群聊和私聊都要求真正 @机器人；群聊触发后，同一用户在同一群的后续消息可免 @ 续聊。此模式从 `-ai:3.0.0-alpha.2.2` 起提供。
 
-Angel Petals 当前配置为 `mention`。外部模式下，只把符合条件的消息推送给 harness；是否调用模型、如何回复仍由 harness 决定。事件包含 `atMe` 字段（私聊也为 `true`）。此配置不限制主动 HTTP/MCP 能力调用，也不影响原有业务插件的消息处理。
+Angel Petals 的 `alpha.2.2` 配置采用 `mention_followup`，`followUpSeconds: 120`。每次实际交给 AI 的群聊发言重新计时两分钟；不同用户、群、机器人、适配器及客户端互相隔离。私聊不建立续聊窗口，每条都需要真实 @；手打“@昵称”不等于平台的 @ 消息。匹配检查以及前面的业务插件已经接管的消息不会开启或延长窗口。窗口仅在内存中保存，停用对应的“AI”或“AI接入”插件、或重启后清空。
 
-运行时通过 `system.config.update` 修改 `bot.plugin.ai.messageMode`，后续消息立即按新模式处理；写入应用 YAML 后重启可持久保留。非法值会报错，不会自动扩大为全量。
+外部模式下，是否调用模型、如何回复由 harness 决定。事件的 `atMe` 沿用系统语义，私聊也为 `true`；新增 `mentioned` 只表示真实 @，续聊消息可以是 `false`，不要据此再次丢弃服务端已接纳的消息。触发模式不限制主动 HTTP/MCP 能力调用，也不改变业务插件的排序。
+
+运行时通过 `system.config.update` 修改 `bot.plugin.ai.messageMode` 或 `bot.plugin.ai.followUpSeconds`，后续消息立即按新配置处理；客户端显式设置了模式时仍以客户端值为准。续聊时长允许 1–3600 秒，写入应用 YAML 后重启可持久保留。非法值会报错，不会自动扩大为全量。
+
+## 图片、语音、视频和文件
+
+从 `3.0.0-alpha.2.2` 起，插件将 system 消息中的图片、语音、视频和文件登记为附件，处理适配器提供的 HTTP(S)、本地 `file:` 地址及图片 Base64。harness 无需访问原始地址，文件内容通过 `-ai` 的独立接口获取；这不要求适配器提供公网 URL。
+
+```yaml
+bot:
+  plugin:
+    ai:
+      resources:
+        maxBytes: 5242880
+        cacheSeconds: 7200
+      chat:
+        attachmentTypes: [image, voice, file]
+```
+
+- `maxBytes`：单个附件上限，默认 5 MiB，允许 1–104857600 字节。已知超限时不读取正文、不下载，仅在消息 `text` 中加入“文件大于…MiB,不传输”的提示，不生成附件 ID。
+- 远程资源先用 HEAD 检查大小，无法确认大小也不下载。下载时再次检查声明长度并限制实际读取量；不跟随重定向。
+- `cacheSeconds`：从消息登记起计时，默认 7200 秒，允许 1–604800 秒。到期立即禁止下载，系统任务每秒清理过期缓存副本；不会删除适配器的原文件。
+- 登记时只检查元数据，首次读取时获取内容并缓存；并发读取同一 ID 共用缓存。每条消息最多登记 32 个附件，超出的内容改为提示。
+- ID 只在当前进程及有效期内可用。重启、缓存清理或停用“AI接入”后不要再依赖旧 ID；缓存不会自动续期。
+
+SSE `message` 增加 `attachments` 数组，每项包含 `id`、`type`（`image`、`voice`、`video`、`file`）、`name`、`size`（字节）、`expiresAt`（Unix 毫秒）和 `downloadPath`。过滤或读取失败的内容在 `text` 中说明，不要把提示当作已获取的附件。
+
+`GET /ai/resources/{id}` 使用现有 Bearer 凭据，无需 `target`、`message` 或 MCP 会话头。HTTP 或 MCP 任一开启即可使用此下载路由。成功返回二进制正文及内容类型；404 表示 ID 不存在或已过期，422 表示大小等条件不满足，502 表示读取失败。此接口不按客户端或会话目标绑定 ID：持有有效接入凭据和 ID 即可下载，因此附件 ID 也应只提供给需要该附件的 harness。
+
+内置 API Key 聊天按 `chat.attachmentTypes` 选择输入：PNG/JPEG/GIF/WebP 图片使用 `image_url`，WAV/MP3 语音使用 `input_audio`，PDF 使用 `file`，常见文本文件以内联文本传入，最多 32000 字符。模型服务仍须支持相应格式；可设置空数组关闭媒体内容输入。每轮附件输入总量上限 20 MiB。视频和其他不支持的格式只向模型说明附件 ID 和下载路径，由外部 harness 下载后处理，不会自动转写或抽帧。
+
+下载示例和 harness 消费步骤见 [附件接入](/docs/plugins/angel-petals-harness/#附件下载与多模态输入)。
 
 ## 外部消息入口排序
 
-`bot.plugin.ai.access.order` 默认为 `2147483647`，harness 作为普通消息插件排在业务插件之后。前面的插件终止传播时不再推送给 harness；未终止时继续按顺序执行。SSE `message` 仅来自这个消息入口，不再转发原始消息广播。修改 `order` 后重启生效，可通过 `/ai/access` 查询实际顺序。`all` / `mention` 和订阅范围在这个入口生效，不改变插件终止传播规则。
+`bot.plugin.ai.access.order` 默认为 `2147483647`，harness 作为普通消息插件排在业务插件之后。前面的插件终止传播时不再推送给 harness；未终止时继续按顺序执行。SSE `message` 仅来自这个消息入口，不再转发原始消息广播。修改 `order` 后重启生效，可通过 `/ai/access` 查询实际顺序。三种触发模式和订阅范围在这个入口生效，不改变插件终止传播规则。
 
 ## HTTP API
 
@@ -156,6 +189,7 @@ Angel Petals 当前配置为 `mention`。外部模式下，只把符合条件的
 | GET | `/ai/executions/{id}` | 查询单条执行记录 |
 | POST | `/ai/executions/{id}/cancel` | 取消执行 |
 | GET | `/ai/events` | 订阅 SSE 事件 |
+| GET | `/ai/resources/{id}` | 按附件 ID 下载二进制内容 |
 
 同步调用请求体：
 
@@ -183,7 +217,7 @@ MCP 地址为 `/ai/mcp`，使用同一套 Bearer 凭据。支持协议版本 `20
 
 不同 MCP 会话可以使用相同的 JSON-RPC 请求 ID，取消操作不会跨会话。会话绑定客户端身份，闲置 30 分钟过期，最多同时保留 128 个会话；过期或关闭后需重新初始化。
 
-POST 使用 JSON 响应；不提供 MCP GET 事件流，GET 返回 405。执行事件通过前述 HTTP SSE 入口订阅，使用它时还需启用 HTTP 接入。初始化返回的服务版本随 AI 插件构建版本更新。工具列表不提供变更通知，插件或权限调整后需重新调用 `tools/list`。
+POST 使用 JSON 响应；不提供 MCP GET 事件流，GET 返回 405。执行事件通过前述 HTTP SSE 入口订阅，使用它时还需启用 HTTP 接入。初始化返回的服务版本读取 JAR 清单的 `Implementation-Version`，随 AI 插件构建版本更新；源码运行时回退为 `development`，不再使用 `ai-version.properties`。工具列表不提供变更通知，插件或权限调整后需重新调用 `tools/list`。
 
 ## 启停与执行生命周期
 
